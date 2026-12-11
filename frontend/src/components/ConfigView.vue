@@ -334,9 +334,91 @@
         System Logs
       </h2>
       <p class="text-sm text-gray-500 mb-4">View application logs for debugging and troubleshooting.</p>
-      <button @click="openLogModal" class="btn btn-secondary">
-        View System Logs
-      </button>
+      <div class="flex flex-wrap gap-3">
+        <button @click="openLogModal" class="btn btn-secondary">
+          View System Logs
+        </button>
+        <button @click="openPunchLogModal" class="btn btn-secondary">
+          View Device Punch Logs
+        </button>
+      </div>
+    </div>
+
+    <!-- Device Punch Log Modal: only punches brought in from devices -->
+    <div v-if="showPunchLogModal" class="fixed inset-0 z-50 flex items-center justify-center">
+      <div class="absolute inset-0 bg-black bg-opacity-50" @click="showPunchLogModal = false"></div>
+      <div class="relative bg-white rounded-lg shadow-xl w-full max-w-5xl mx-4 max-h-[85vh] flex flex-col">
+        <div class="flex items-center justify-between p-4 border-b">
+          <div>
+            <h3 class="text-lg font-semibold">Device Punch Logs</h3>
+            <p class="text-sm text-gray-500">Punches brought in from the devices, filtered by the punch date.</p>
+          </div>
+          <button @click="showPunchLogModal = false" class="text-gray-500 hover:text-gray-700">
+            <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" />
+            </svg>
+          </button>
+        </div>
+
+        <div class="p-4 flex-1 overflow-hidden flex flex-col">
+          <div class="flex flex-wrap items-end gap-3 mb-3">
+            <div>
+              <label class="block text-sm font-medium text-gray-700 mb-1">Range</label>
+              <div class="flex rounded-md border border-gray-300 overflow-hidden">
+                <button
+                  v-for="r in punchLogRanges"
+                  :key="r.value"
+                  type="button"
+                  @click="applyPunchLogRange(r.value)"
+                  :class="[
+                    'px-3 py-2 text-sm font-medium border-r last:border-r-0 border-gray-300',
+                    punchLogRange === r.value ? 'bg-primary-600 text-white' : 'bg-white text-gray-700 hover:bg-gray-50'
+                  ]"
+                >
+                  {{ r.label }}
+                </button>
+              </div>
+            </div>
+            <div>
+              <label class="block text-sm font-medium text-gray-700 mb-1">From</label>
+              <input v-model="punchLogFrom" type="date" :max="punchLogTo || undefined"
+                     @change="punchLogRange = 'custom'; loadPunchLogs()" class="input" />
+            </div>
+            <div>
+              <label class="block text-sm font-medium text-gray-700 mb-1">To</label>
+              <input v-model="punchLogTo" type="date" :min="punchLogFrom || undefined"
+                     @change="punchLogRange = 'custom'; loadPunchLogs()" class="input" />
+            </div>
+            <div class="flex-1 min-w-[12rem]">
+              <label class="block text-sm font-medium text-gray-700 mb-1">Employee</label>
+              <input v-model="punchLogSearch" type="text" placeholder="Search ID or name" class="input w-full" />
+            </div>
+            <button @click="loadPunchLogs" :disabled="loadingPunchLogs" class="btn btn-secondary">
+              {{ loadingPunchLogs ? 'Loading...' : 'Refresh' }}
+            </button>
+            <button @click="downloadPunchLogs" :disabled="filteredPunchLogs.length === 0" class="btn btn-primary">
+              Download
+            </button>
+          </div>
+
+          <p class="text-sm text-gray-500 mb-2">
+            {{ filteredPunchLogs.length }} punch{{ filteredPunchLogs.length === 1 ? '' : 'es' }}
+            from {{ punchLogFrom }} to {{ punchLogTo }}
+          </p>
+
+          <div class="flex-1 overflow-auto bg-gray-900 rounded-lg p-4">
+            <pre v-if="filteredPunchLogs.length" class="text-green-400 text-xs font-mono whitespace-pre">{{ filteredPunchLogs.join('\n') }}</pre>
+            <p v-else-if="punchLogError" class="text-red-400 text-center py-8">{{ punchLogError }}</p>
+            <p v-else class="text-gray-500 text-center py-8">
+              {{ loadingPunchLogs ? 'Loading...' : 'No punches were pulled for this range.' }}
+            </p>
+          </div>
+        </div>
+
+        <div class="flex justify-end p-4 border-t">
+          <button @click="showPunchLogModal = false" class="btn btn-secondary">Close</button>
+        </div>
+      </div>
     </div>
 
     <!-- Log Modal -->
@@ -392,7 +474,7 @@
 </template>
 
 <script setup>
-import { ref, watch, onMounted } from 'vue'
+import { ref, computed, watch, onMounted } from 'vue'
 import bridgeService from '../services/bridge'
 import { useToast } from '../composables/useToast'
 
@@ -732,6 +814,97 @@ const formatFileSize = (bytes) => {
   if (bytes < 1024) return `${bytes} B`
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+}
+
+// ---------------------------------------------------------------------------
+// Device punch logs (PULLED lines only)
+// ---------------------------------------------------------------------------
+const showPunchLogModal = ref(false)
+const punchLogs = ref([])
+const punchLogFrom = ref('')
+const punchLogTo = ref('')
+const punchLogSearch = ref('')
+const punchLogError = ref('')
+const loadingPunchLogs = ref(false)
+const punchLogRange = ref('daily')
+const punchLogRanges = [
+  { value: 'daily', label: 'Daily' },
+  { value: 'weekly', label: 'Weekly' },
+  { value: 'monthly', label: 'Monthly' },
+  { value: 'custom', label: 'Custom' }
+]
+
+// Local YYYY-MM-DD (not toISOString, which is UTC)
+const localDate = (d) => {
+  const pad = (n) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+}
+
+// Daily = today, Weekly = Monday to today, Monthly = 1st to today, Custom = keep the dates
+const applyPunchLogRange = (range) => {
+  punchLogRange.value = range
+  const today = new Date()
+  if (range === 'custom') return
+  let from = today
+  if (range === 'weekly') {
+    from = new Date(today)
+    from.setDate(today.getDate() - ((today.getDay() + 6) % 7))
+  } else if (range === 'monthly') {
+    from = new Date(today.getFullYear(), today.getMonth(), 1)
+  }
+  punchLogFrom.value = localDate(from)
+  punchLogTo.value = localDate(today)
+  loadPunchLogs()
+}
+
+const loadPunchLogs = async () => {
+  if (!punchLogFrom.value || !punchLogTo.value || punchLogFrom.value > punchLogTo.value) return
+  loadingPunchLogs.value = true
+  punchLogError.value = ''
+  try {
+    const result = await bridgeService.getDevicePunchLogs(punchLogFrom.value, punchLogTo.value)
+    if (result.success) {
+      punchLogs.value = result.data.lines
+    } else {
+      punchLogs.value = []
+      punchLogError.value = result.error || 'Could not read the punch logs.'
+    }
+  } catch (err) {
+    punchLogs.value = []
+    punchLogError.value = err.message
+  } finally {
+    loadingPunchLogs.value = false
+  }
+}
+
+// Employee search on the ID and name columns of each line
+const filteredPunchLogs = computed(() => {
+  const q = punchLogSearch.value.trim().toLowerCase()
+  if (!q) return punchLogs.value
+  return punchLogs.value.filter((line) => {
+    const fields = line.split(' | ')
+    return (fields[1] || '').toLowerCase().includes(q) || (fields[2] || '').toLowerCase().includes(q)
+  })
+})
+
+const openPunchLogModal = () => {
+  showPunchLogModal.value = true
+  punchLogSearch.value = ''
+  applyPunchLogRange(punchLogRange.value === 'custom' && punchLogFrom.value ? 'custom' : punchLogRange.value)
+  if (punchLogRange.value === 'custom') loadPunchLogs()
+}
+
+const downloadPunchLogs = () => {
+  if (!filteredPunchLogs.value.length) return
+  const blob = new Blob([filteredPunchLogs.value.join('\r\n') + '\r\n'], { type: 'text/plain' })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = `device-punch-logs_${punchLogFrom.value}_to_${punchLogTo.value}.txt`
+  document.body.appendChild(a)
+  a.click()
+  document.body.removeChild(a)
+  URL.revokeObjectURL(url)
 }
 
 const downloadLog = () => {

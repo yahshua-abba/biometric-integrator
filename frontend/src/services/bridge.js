@@ -256,6 +256,10 @@ class BridgeService {
     return this.call('getSystemLogFiles')
   }
 
+  async getDevicePunchLogs(dateFrom, dateTo) {
+    return this.call('getDevicePunchLogs', dateFrom, dateTo)
+  }
+
   async getSystemLogContent(filename) {
     return this.call('getSystemLogContent', filename)
   }

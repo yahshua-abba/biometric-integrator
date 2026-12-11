@@ -135,7 +135,7 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, onUnmounted } from 'vue'
 import bridgeService from '../services/bridge'
 import { useToast } from '../composables/useToast'
 
@@ -215,13 +215,18 @@ const getDuration = (startTime, endTime) => {
   }
 }
 
+// Refresh the logs when a sync finishes (named so it can be removed on unmount)
+const handleSyncCompleted = async () => {
+  await loadLogs()
+}
+
 onMounted(async () => {
+  window.addEventListener('syncCompleted', handleSyncCompleted)
   await bridgeService.whenReady()
   await loadLogs()
+})
 
-  // Listen for sync completion to refresh logs
-  window.addEventListener('syncCompleted', async () => {
-    await loadLogs()
-  })
+onUnmounted(() => {
+  window.removeEventListener('syncCompleted', handleSyncCompleted)
 })
 </script>

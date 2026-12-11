@@ -273,3 +273,65 @@ class TestDuplicateSyncPrevention:
         unsynced = db.get_unsynced_timesheets(limit=100)
         assert not any(t["sync_id"] == sync_id for t in unsynced), \
             "A soft-deleted unsynced record must not appear in the push queue."
+
+
+# ---------------------------------------------------------------------------
+# punch_state — raw device punch state
+# ---------------------------------------------------------------------------
+
+class TestPunchState:
+    def _row(self, db, sync_id):
+        return db.get_timesheet_by_sync_id(sync_id)
+
+    def test_punch_state_is_stored(self, db):
+        emp = _seed_employee(db)
+        db.add_timesheet_entry("ZK_1_1_20261201124800", emp, "in", "2026-12-01", "12:48:00",
+                               device_id=1, punch_state=3)
+        assert self._row(db, "ZK_1_1_20261201124800")["punch_state"] == 3
+
+    def test_punch_state_defaults_to_null(self, db):
+        emp = _seed_employee(db)
+        db.add_timesheet_entry("ZK_1_1_20261201080000", emp, "in", "2026-12-01", "08:00:00")
+        assert self._row(db, "ZK_1_1_20261201080000")["punch_state"] is None
+
+    def test_repull_fills_missing_state_without_changing_log_type(self, db):
+        emp = _seed_employee(db)
+        sync_id = "ZK_1_1_20261201124800"
+        db.add_timesheet_entry(sync_id, emp, "out", "2026-12-01", "12:48:00")  # older version
+        assert db.add_timesheet_entry(sync_id, emp, "in", "2026-12-01", "12:48:00",
+                                      punch_state=3) is None
+        row = self._row(db, sync_id)
+        assert row["punch_state"] == 3
+        assert row["log_type"] == "out"
+
+    def test_repull_does_not_overwrite_existing_state(self, db):
+        emp = _seed_employee(db)
+        sync_id = "ZK_1_1_20261201124800"
+        db.add_timesheet_entry(sync_id, emp, "in", "2026-12-01", "12:48:00", punch_state=3)
+        db.add_timesheet_entry(sync_id, emp, "out", "2026-12-01", "12:48:00", punch_state=2)
+        assert self._row(db, sync_id)["punch_state"] == 3
+
+    def test_migration_adds_column_to_old_database(self, tmp_path):
+        import sqlite3
+        path = str(tmp_path / "old.db")
+        conn = sqlite3.connect(path)
+        conn.execute("""CREATE TABLE timesheet (id INTEGER PRIMARY KEY AUTOINCREMENT,
+            sync_id TEXT UNIQUE NOT NULL, employee_id INTEGER NOT NULL,
+            log_type TEXT NOT NULL CHECK(log_type IN ('in', 'out')),
+            date TEXT NOT NULL, time TEXT NOT NULL, photo_path TEXT,
+            is_synced BOOLEAN DEFAULT 0, status TEXT DEFAULT 'success', error_message TEXT,
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP, backend_timesheet_id INTEGER,
+            synced_at DATETIME, sync_error_message TEXT)""")
+        conn.commit()
+        conn.close()
+        Database(db_path=path)
+        conn = sqlite3.connect(path)
+        cols = [r[1] for r in conn.execute("PRAGMA table_info(timesheet)")]
+        conn.close()
+        assert "punch_state" in cols
+
+    def test_get_all_timesheets_returns_punch_state(self, db):
+        emp = _seed_employee(db)
+        db.add_timesheet_entry("ZK_1_1_20261201124800", emp, "in", "2026-12-01", "12:48:00",
+                               punch_state=3)
+        assert db.get_all_timesheets()[0]["punch_state"] == 3

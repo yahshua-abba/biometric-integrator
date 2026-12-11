@@ -104,6 +104,7 @@ class Database:
                     backend_timesheet_id INTEGER,
                     synced_at DATETIME,
                     sync_error_message TEXT,
+                    punch_state INTEGER,
                     FOREIGN KEY (employee_id) REFERENCES employee(id)
                 )
             """)
@@ -301,6 +302,14 @@ class Database:
             except:
                 pass  # Column already exists
 
+            # Add punch_state to timesheet: the device's raw punch state
+            # (0 Check-In, 1 Check-Out, 2 Break-Out, 3 Break-In, 4 OT-In, 5 OT-Out).
+            # NULL for punches pulled before this column existed.
+            try:
+                cursor.execute("ALTER TABLE timesheet ADD COLUMN punch_state INTEGER")
+            except:
+                pass  # Column already exists
+
             # Create indexes for deleted_at (after column exists)
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_device_deleted_at ON device(deleted_at)")
             cursor.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_device_unique_ip_active ON device(ip) WHERE deleted_at IS NULL")
@@ -335,18 +344,29 @@ class Database:
 
     # ==================== TIMESHEET METHODS ====================
 
-    def add_timesheet_entry(self, sync_id, employee_id, log_type, date, time, photo_path=None, device_id=None):
-        """Add a new timesheet entry"""
+    def add_timesheet_entry(self, sync_id, employee_id, log_type, date, time, photo_path=None, device_id=None,
+                            punch_state=None):
+        """Add a new timesheet entry.
+
+        If the punch is already stored (same sync_id), returns None. When that stored
+        punch has no punch_state yet (pulled by an older version), it is filled in.
+        """
         conn = self.get_connection()
         cursor = conn.cursor()
         try:
             cursor.execute("""
-                INSERT INTO timesheet (sync_id, employee_id, log_type, date, time, photo_path, status, device_id)
-                VALUES (?, ?, ?, ?, ?, ?, 'success', ?)
-            """, (sync_id, employee_id, log_type, date, time, photo_path, device_id))
+                INSERT INTO timesheet (sync_id, employee_id, log_type, date, time, photo_path, status, device_id,
+                                       punch_state)
+                VALUES (?, ?, ?, ?, ?, ?, 'success', ?, ?)
+            """, (sync_id, employee_id, log_type, date, time, photo_path, device_id, punch_state))
             conn.commit()
             return cursor.lastrowid
         except sqlite3.IntegrityError as e:
+            if punch_state is not None:
+                cursor.execute(
+                    "UPDATE timesheet SET punch_state = ? WHERE sync_id = ? AND punch_state IS NULL",
+                    (punch_state, sync_id))
+                conn.commit()
             return None
         except Exception as e:
             conn.rollback()

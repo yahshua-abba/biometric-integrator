@@ -203,6 +203,14 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
+# Punch lines only (PULLED / SENT OK / REJECTED ...) also go to their own file
+try:
+    from services.punch_log import setup_punch_log_file
+    PUNCH_LOG_FILE = setup_punch_log_file(LOG_DIR)
+    logger.info(f"Punch Log File: {PUNCH_LOG_FILE}")
+except Exception as e:
+    logger.error(f"Could not set up punch log file: {e}")
+
 # Dev mode: True for development, False when frozen (packaged)
 DEV_MODE = not IS_FROZEN
 HTTP_PORT = 8765

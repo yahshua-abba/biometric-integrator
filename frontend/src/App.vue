@@ -101,7 +101,7 @@ import ToastNotification from './components/ToastNotification.vue'
 import bridgeService from './services/bridge'
 
 const currentView = ref('dashboard')
-const appVersion = ref('1.0.15')
+const appVersion = ref('1.0.21')
 
 const SIDEBAR_KEY = 'sidebar:collapsed'
 const sidebarCollapsed = ref(
