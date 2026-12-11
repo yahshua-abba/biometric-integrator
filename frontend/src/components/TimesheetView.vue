@@ -246,6 +246,12 @@
           <option value="excluded">Do Not Sync</option>
           <option value="deleted">Deleted</option>
         </select>
+        <select v-model="filterPunch" class="input w-48">
+          <option value="all">All Punch Types</option>
+          <option v-for="p in punchTypeOptions" :key="p.value" :value="p.value">
+            {{ p.label }}
+          </option>
+        </select>
       </div>
     </div>
 
@@ -328,6 +334,13 @@
                 >
                   {{ entry.log_type.toUpperCase() }}
                 </span>
+                <div
+                  class="text-xs mt-1"
+                  :class="isUnknownPunch(entry) ? 'text-red-600 font-medium' : 'text-gray-500'"
+                  :title="punchTitle(entry)"
+                >
+                  {{ punchLabel(entry) }}
+                </div>
               </td>
               <td class="px-6 py-4 whitespace-nowrap">
                 <span
@@ -448,7 +461,7 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, watch } from 'vue'
+import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import bridgeService from '../services/bridge'
 import { useToast } from '../composables/useToast'
 import SyncProgressModal from './SyncProgressModal.vue'
@@ -461,6 +474,40 @@ const loading = ref(false)
 const searchQuery = ref('')
 const filterStatus = ref('pending')
 const filterDevice = ref('all')
+const filterPunch = ref('all')
+
+// Device punch states (ZKTeco). Payroll only receives IN/OUT; this shows what was pressed.
+const PUNCH_STATE_LABELS = {
+  0: 'Time In',
+  1: 'Time Out',
+  2: 'Break Out',
+  3: 'Break In',
+  4: 'OT In',
+  5: 'OT Out'
+}
+const punchTypeOptions = [
+  ...Object.entries(PUNCH_STATE_LABELS).map(([value, label]) => ({ value, label })),
+  { value: 'other', label: 'Unknown state' },
+  { value: 'none', label: 'Not recorded' }
+]
+const hasPunchState = (entry) => entry.punch_state !== null && entry.punch_state !== undefined
+const isUnknownPunch = (entry) => hasPunchState(entry) && !(entry.punch_state in PUNCH_STATE_LABELS)
+const punchLabel = (entry) => {
+  if (!hasPunchState(entry)) return '—'
+  return PUNCH_STATE_LABELS[entry.punch_state] || `Unknown (${entry.punch_state})`
+}
+const punchTitle = (entry) => {
+  if (!hasPunchState(entry)) return 'Punch type was not recorded (pulled by an older version)'
+  if (isUnknownPunch(entry)) return `Device sent punch state ${entry.punch_state}; saved as OUT. Check the device's Shortcut Keys.`
+  return `Device punch state ${entry.punch_state}`
+}
+const matchesPunchFilter = (entry) => {
+  const f = filterPunch.value
+  if (f === 'all') return true
+  if (f === 'none') return !hasPunchState(entry)
+  if (f === 'other') return isUnknownPunch(entry)
+  return hasPunchState(entry) && String(entry.punch_state) === f
+}
 const filterDateFrom = ref('')
 const filterDateTo = ref('')
 const currentPage = ref(1)
@@ -514,7 +561,7 @@ const toggleSelectAll = (checked) => {
 }
 
 // Reset to page 1 and clear selection when any filter changes
-watch([searchQuery, filterStatus, filterDevice, filterDateFrom, filterDateTo], () => {
+watch([searchQuery, filterStatus, filterDevice, filterPunch, filterDateFrom, filterDateTo], () => {
   currentPage.value = 1
   selectedIds.value = []
 })
@@ -647,6 +694,11 @@ const filteredTimesheets = computed(() => {
   // Filter by device
   if (filterDevice.value !== 'all') {
     filtered = filtered.filter(t => t.device_id === filterDevice.value)
+  }
+
+  // Filter by punch type
+  if (filterPunch.value !== 'all') {
+    filtered = filtered.filter(matchesPunchFilter)
   }
 
   // Filter by status
@@ -817,20 +869,28 @@ const retrySync = async (timesheetId) => {
   }
 }
 
+// Refresh the table when a sync finishes (named so it can be removed on unmount)
+const handleSyncRefresh = async () => {
+  await loadData()
+}
+
 onMounted(async () => {
   // Initialize date filters
   initDateFilters()
 
-  await bridgeService.whenReady()
-  await loadData()
-
-  // Listen for sync completion to refresh data
-  window.addEventListener('syncCompleted', async () => {
-    await loadData()
-  })
-
-  // Listen for push progress + completion to drive the modal
+  // Listeners are added before any await so onUnmounted always removes them
+  window.addEventListener('syncCompleted', handleSyncRefresh)
+  // Push progress + completion drive the modal
   window.addEventListener('syncProgressUpdated', handlePushProgress)
   window.addEventListener('syncCompleted', handlePushCompleted)
+
+  await bridgeService.whenReady()
+  await loadData()
+})
+
+onUnmounted(() => {
+  window.removeEventListener('syncCompleted', handleSyncRefresh)
+  window.removeEventListener('syncProgressUpdated', handlePushProgress)
+  window.removeEventListener('syncCompleted', handlePushCompleted)
 })
 </script>

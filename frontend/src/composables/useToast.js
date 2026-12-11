@@ -9,6 +9,16 @@ let toastId = 0
 
 export function useToast() {
   const addToast = (message, type = 'info', duration = 5000) => {
+    // The same message is already on screen: keep that one instead of stacking a copy
+    const existing = toasts.value.find(t => t.message === message && t.type === type)
+    if (existing) {
+      if (existing.timer) clearTimeout(existing.timer)
+      if (duration > 0) {
+        existing.timer = setTimeout(() => removeToast(existing.id), duration)
+      }
+      return existing.id
+    }
+
     const id = toastId++
     const toast = {
       id,
@@ -17,13 +27,13 @@ export function useToast() {
       duration
     }
 
-    toasts.value.push(toast)
-
     if (duration > 0) {
-      setTimeout(() => {
+      toast.timer = setTimeout(() => {
         removeToast(id)
       }, duration)
     }
+
+    toasts.value.push(toast)
 
     return id
   }

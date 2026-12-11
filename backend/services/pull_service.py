@@ -7,7 +7,19 @@ import logging
 from datetime import datetime, timedelta
 from zk import ZK
 
+from services.punch_log import describe_punch, line, log_punch
+
 logger = logging.getLogger(__name__)
+
+# ZKTeco punch states: 0 Check-In, 1 Check-Out, 2 Break-Out, 3 Break-In, 4 OT-In, 5 OT-Out
+KNOWN_PUNCH_STATES = {0, 1, 2, 3, 4, 5}
+IN_PUNCH_STATES = {0, 3, 4}
+
+
+def punch_state_to_log_type(punch_state):
+    """Map a device punch state to 'in'/'out'. A missing state counts as Check-In (0);
+    any other value outside IN_PUNCH_STATES is OUT."""
+    return 'in' if (punch_state or 0) in IN_PUNCH_STATES else 'out'
 
 
 class PullService:
@@ -196,6 +208,7 @@ class PullService:
             'errors': 0,
             'filtered': 0  # records outside the requested date range
         }
+        unknown_states = {}  # punch state value -> count, for values outside 0-5
 
         # Get device info for logging
         device = self.database.get_device(device_id)
@@ -267,13 +280,11 @@ class PullService:
 
                     stats['processed'] += 1
 
-                    # Determine punch type (0=IN, 1=OUT, or based on device config)
-                    # Some devices use: 0=Check-In, 1=Check-Out, 2=Break-Out, 3=Break-In, 4=OT-In, 5=OT-Out
-                    punch = getattr(log, 'punch', 0) or 0
-                    if punch in [0, 3, 4]:  # IN types
-                        log_type = 'in'
-                    else:  # OUT types
-                        log_type = 'out'
+                    # Punch state: 0=Check-In, 1=Check-Out, 2=Break-Out, 3=Break-In, 4=OT-In, 5=OT-Out
+                    punch_state = getattr(log, 'punch', None)
+                    log_type = punch_state_to_log_type(punch_state)
+                    if punch_state is not None and punch_state not in KNOWN_PUNCH_STATES:
+                        unknown_states[punch_state] = unknown_states.get(punch_state, 0) + 1
 
                     # Create unique sync_id (includes device_id for uniqueness across devices)
                     date_str = log.timestamp.strftime("%Y-%m-%d")
@@ -301,12 +312,17 @@ class PullService:
                         log_type=log_type,
                         date=date_str,
                         time=time_str,
-                        device_id=device_id
+                        device_id=device_id,
+                        punch_state=punch_state
                     )
 
                     if result:
                         stats['new_records'] += 1
-                        logger.debug(f"Added: {employee.get('name', 'Unknown')} - {date_str} {time_str} - {log_type}")
+                        log_punch(line(
+                            'PULLED',
+                            describe_punch(employee.get('employee_code') or log.user_id, employee.get('name'),
+                                           date_str, time_str, log_type, punch_state),
+                            f"device: {device_name}"))
                     else:
                         stats['duplicates'] += 1
 
@@ -345,6 +361,10 @@ class PullService:
 
             message = f"{stats['new_records']} new, {stats['duplicates']} duplicates, {stats['errors']} errors, {stats['filtered']} outside date range"
             logger.info(f"Pull from {device_name} complete: {message}")
+            if unknown_states:
+                logger.warning(
+                    f"{device_name}: punches with an unknown punch state were saved as OUT "
+                    f"(state: count) {unknown_states}. Check the device's Shortcut Keys / Punch State settings.")
 
             return True, message, stats
 

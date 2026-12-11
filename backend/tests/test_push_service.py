@@ -398,3 +398,52 @@ class TestPushData:
         db.mark_timesheet_sync_failed.assert_called_once_with(
             8, 'Employee not found in payroll system'
         )
+
+
+# ---------------------------------------------------------------------------
+# Readable per-punch log lines
+# ---------------------------------------------------------------------------
+
+class TestPunchLogLines:
+    def _push(self, mocker, caplog, result):
+        db = MagicMock()
+        db.get_api_config.return_value = {
+            'push_url': 'https://yahshuapayroll.com/api', 'push_username': 'u',
+            'push_password': 'p', 'push_token': 'valid-token',
+        }
+        db.get_push_token.return_value = 'valid-token'
+        db.get_unsynced_timesheets.return_value = [
+            {'id': 7, 'employee_code': '25060380', 'employee_name': 'Juan Dela Cruz',
+             'time': '12:48:00', 'log_type': 'in', 'punch_state': 3,
+             'sync_id': 'ZK_1_25060380_20261201124800', 'date': '2026-12-01', 'branch_id': None},
+        ]
+        db.create_sync_log.return_value = 1
+        svc = make_service(db)
+        mocker.patch.object(svc, 'push_batch', return_value=(True, result))
+        with caplog.at_level('INFO', logger='punches'):
+            svc.push_data()
+        return caplog.text
+
+    def test_sent_ok_line_has_employee_type_and_payload(self, mocker, caplog):
+        text = self._push(mocker, caplog, {'logs_successfully_sync': [7], 'logs_not_sync': []})
+        assert ('SENT OK            | 25060380 | Juan Dela Cruz | 2026-12-01 12:48:00 | IN  | Break In (3)'
+                in text)
+        assert '"employee": "25060380"' in text
+        assert '"log_type": "IN"' in text
+
+    def test_rejected_line_has_payroll_reason_and_payload(self, mocker, caplog):
+        text = self._push(mocker, caplog, {
+            'logs_successfully_sync': [],
+            'logs_not_sync': [{'id': 7, 'reason': 'Employee not found', 'error_code': 140}],
+        })
+        assert 'REJECTED           | 25060380 | Juan Dela Cruz' in text
+        assert 'payroll said: "Employee not found" (code 140)' in text
+        assert '"sync_id": "ZK_1_25060380_20261201124800"' in text
+
+    def test_duplicate_line(self, mocker, caplog):
+        text = self._push(mocker, caplog, {
+            'logs_successfully_sync': [],
+            'logs_not_sync': [{'id': 7, 'reason': 'Time in range (5mins)', 'error_code': 1}],
+        })
+        assert 'ALREADY IN PAYROLL | 25060380 | Juan Dela Cruz' in text
+        assert 'payroll said: "Time in range (5mins)" (code 1)' in text

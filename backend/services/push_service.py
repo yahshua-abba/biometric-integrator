@@ -8,6 +8,7 @@ import logging
 from datetime import datetime
 import json
 
+from services.punch_log import describe_timesheet, line, log_punch, sent_json
 logger = logging.getLogger(__name__)
 
 # YAHSHUA API endpoints (default, can be overridden via config)
@@ -268,6 +269,11 @@ class PushService:
             # Build log_list for all valid records
             all_log_entries = []
             timesheet_map = {}  # Map local ID to timesheet data
+            entry_map = {}  # Map local ID to the record sent to payroll
+
+            def punch_text(local_id):
+                row = timesheet_map.get(local_id)
+                return describe_timesheet(row) if row else f"timesheet {local_id}"
 
             for timesheet in all_unsynced:
                 stats['processed'] += 1
@@ -275,7 +281,8 @@ class PushService:
                 # Get employee code
                 employee_code = timesheet.get('employee_code')
                 if not employee_code:
-                    logger.warning(f"Timesheet {timesheet['id']} has no employee code, skipping")
+                    log_punch(line('SKIPPED', describe_timesheet(timesheet),
+                                   'employee has no code, not sent'), logging.WARNING)
                     stats['skipped'] += 1
                     continue
 
@@ -296,6 +303,7 @@ class PushService:
 
                 all_log_entries.append(log_entry)
                 timesheet_map[timesheet['id']] = timesheet
+                entry_map[timesheet['id']] = log_entry
 
             if len(all_log_entries) == 0:
                 message = "No valid records to sync"
@@ -343,7 +351,7 @@ class PushService:
                     for local_id in logs_synced:
                         self.database.mark_timesheet_synced(local_id, local_id)
                         stats['success'] += 1
-                        logger.info(f"Timesheet {local_id} synced successfully")
+                        log_punch(line('SENT OK', punch_text(local_id), sent_json(entry_map.get(local_id))))
 
                     # Mark failed logs with reason (individual record failures)
                     for failed_log in logs_failed:
@@ -359,12 +367,17 @@ class PushService:
                             self.database.mark_timesheet_synced(local_id, local_id)
                             stats['duplicates'] += 1
                             batch_duplicates += 1
-                            logger.info(f"Timesheet {local_id} already exists in payroll (code {error_code}): {reason} — marked synced locally")
+                            log_punch(line('ALREADY IN PAYROLL', punch_text(local_id),
+                                             f'payroll said: "{reason}" (code {error_code})',
+                                             'marked synced, will not be sent again'))
                         else:
                             self.database.mark_timesheet_sync_failed(local_id, friendly_msg)
                             stats['failed'] += 1
                             batch_failed += 1
-                            logger.warning(f"Timesheet {local_id} failed (code {error_code}): {reason} -> {friendly_msg}")
+                            log_punch(line('REJECTED', punch_text(local_id),
+                                           f'payroll said: "{reason}" (code {error_code})',
+                                           f'fix: {friendly_msg}' if friendly_msg != reason else '',
+                                           sent_json(entry_map.get(local_id))), logging.WARNING)
 
                     stats['batches_completed'] += 1
                     logger.info(
@@ -478,7 +491,7 @@ class PushService:
             )
 
             data = response.json()
-            logger.info(f"YAHSHUA response: {json.dumps(data)}")
+            logger.debug(f"YAHSHUA response: {json.dumps(data)}")
 
             if response.status_code == 200:
                 # Success or partial success

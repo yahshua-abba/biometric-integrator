@@ -36,22 +36,50 @@
             </div>
 
             <div class="mb-4">
-              <label class="block text-sm font-medium text-gray-700 mb-1">From</label>
-              <input
-                v-model="pullDateFrom"
-                type="date"
-                class="input w-full"
-              />
+              <label class="block text-sm font-medium text-gray-700 mb-1">Period</label>
+              <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                <button
+                  v-for="preset in pullPresets"
+                  :key="preset.value"
+                  type="button"
+                  @click="applyPullPreset(preset.value)"
+                  :class="[
+                    'px-3 py-2 rounded-md border text-sm font-medium transition-colors',
+                    pullPreset === preset.value
+                      ? 'bg-primary-600 border-primary-600 text-white'
+                      : 'bg-white border-gray-300 text-gray-700 hover:bg-gray-50'
+                  ]"
+                >
+                  {{ preset.label }}
+                </button>
+              </div>
             </div>
 
-            <div>
-              <label class="block text-sm font-medium text-gray-700 mb-1">To</label>
-              <input
-                v-model="pullDateTo"
-                type="date"
-                class="input w-full"
-              />
+            <div class="grid grid-cols-2 gap-3">
+              <div>
+                <label class="block text-sm font-medium text-gray-700 mb-1">From</label>
+                <input
+                  v-model="pullDateFrom"
+                  type="date"
+                  :max="pullDateTo || undefined"
+                  @input="pullPreset = 'custom'"
+                  class="input w-full"
+                />
+              </div>
+              <div>
+                <label class="block text-sm font-medium text-gray-700 mb-1">To</label>
+                <input
+                  v-model="pullDateTo"
+                  type="date"
+                  :min="pullDateFrom || undefined"
+                  @input="pullPreset = 'custom'"
+                  class="input w-full"
+                />
+              </div>
             </div>
+            <p v-if="pullDateFrom && pullDateTo && pullDateFrom > pullDateTo" class="text-sm text-red-600 mt-2">
+              "From" must be on or before "To".
+            </p>
           </div>
 
           <!-- Progress indicator (shown when loading) -->
@@ -85,7 +113,7 @@
           <button @click="closePullDateModal" :disabled="pullLoading" class="btn btn-secondary">
             {{ pullLoading ? 'Please wait...' : 'Cancel' }}
           </button>
-          <button v-if="!pullLoading" @click="executePullSync" :disabled="devices.length === 0 && selectedDeviceId === -1" class="btn btn-primary">
+          <button v-if="!pullLoading" @click="executePullSync" :disabled="(devices.length === 0 && selectedDeviceId === -1) || !pullDateFrom || !pullDateTo || pullDateFrom > pullDateTo" class="btn btn-primary">
             Pull Data
           </button>
         </div>
@@ -268,8 +296,36 @@ const pullProgress = ref({
 })
 
 // Helper to get date in YYYY-MM-DD format
+// Local YYYY-MM-DD (toISOString would give the UTC date, a day behind before 8 AM in the Philippines)
 const getDateString = (date) => {
-  return date.toISOString().split('T')[0]
+  const pad = (n) => String(n).padStart(2, '0')
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
+}
+
+// Pull period presets. A week runs Monday to Sunday.
+const pullPresets = [
+  { value: 'today', label: 'Today' },
+  { value: 'week', label: 'This week' },
+  { value: 'month', label: 'This month' },
+  { value: 'custom', label: 'Date range' }
+]
+const pullPreset = ref('custom')
+
+const applyPullPreset = (preset) => {
+  pullPreset.value = preset
+  const today = new Date()
+  if (preset === 'today') {
+    pullDateFrom.value = getDateString(today)
+  } else if (preset === 'week') {
+    const monday = new Date(today)
+    monday.setDate(today.getDate() - ((today.getDay() + 6) % 7))
+    pullDateFrom.value = getDateString(monday)
+  } else if (preset === 'month') {
+    pullDateFrom.value = getDateString(new Date(today.getFullYear(), today.getMonth(), 1))
+  } else {
+    return // custom: keep the dates as they are
+  }
+  pullDateTo.value = getDateString(today)
 }
 
 // Initialize default dates (yesterday and today)
@@ -280,6 +336,7 @@ const initPullDates = () => {
 
   pullDateFrom.value = getDateString(yesterday)
   pullDateTo.value = getDateString(today)
+  pullPreset.value = 'custom'
 }
 
 const loadData = async () => {
@@ -397,47 +454,50 @@ const formatDateTime = (dateTime) => {
   return date.toLocaleString()
 }
 
-// Listen for sync events
+// Sync completion: one named handler, removed on unmount. (An anonymous listener
+// was added on every visit to this page, so one pull showed one toast per visit.)
+const handleSyncCompleted = async (event) => {
+  const data = event.detail
+
+  // Handle pull completion
+  if (data.type === 'pull') {
+    pullLoading.value = false
+    showPullDateModal.value = false
+
+    if (data.result.success) {
+      success(data.result.message)
+    } else {
+      error(data.result.message || data.result.error || 'Pull sync failed')
+    }
+  }
+
+  // Handle push completion
+  if (data.type === 'push') {
+    pushLoading.value = false
+    showProgressModal.value = false
+
+    if (data.result.success) {
+      success(data.result.message)
+    } else {
+      error(data.result.message || data.result.error || 'Push sync failed')
+    }
+  }
+
+  await loadData()
+}
+
+// Listen for sync events. Listeners are added before any await so onUnmounted
+// always removes them, even if the page is left while it is still loading.
 onMounted(async () => {
+  window.addEventListener('syncProgressUpdated', handleProgressUpdate)
+  window.addEventListener('syncCompleted', handleSyncCompleted)
+
   await bridgeService.whenReady()
   await loadData()
-
-  // Listen for sync progress updates
-  window.addEventListener('syncProgressUpdated', handleProgressUpdate)
-
-  // Listen for sync completion
-  window.addEventListener('syncCompleted', async (event) => {
-    const data = event.detail
-
-    // Handle pull completion
-    if (data.type === 'pull') {
-      pullLoading.value = false
-      showPullDateModal.value = false
-
-      if (data.result.success) {
-        success(data.result.message)
-      } else {
-        error(data.result.message || data.result.error || 'Pull sync failed')
-      }
-    }
-
-    // Handle push completion
-    if (data.type === 'push') {
-      pushLoading.value = false
-      showProgressModal.value = false
-
-      if (data.result.success) {
-        success(data.result.message)
-      } else {
-        error(data.result.message || data.result.error || 'Push sync failed')
-      }
-    }
-
-    await loadData()
-  })
 })
 
 onUnmounted(() => {
   window.removeEventListener('syncProgressUpdated', handleProgressUpdate)
+  window.removeEventListener('syncCompleted', handleSyncCompleted)
 })
 </script>

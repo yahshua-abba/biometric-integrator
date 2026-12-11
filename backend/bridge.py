@@ -793,6 +793,17 @@ class Bridge(QObject):
             logger.error(f"Error getting system log files: {e}")
             return json.dumps({"success": False, "error": str(e)})
 
+    @pyqtSlot(str, str, result=str)
+    def getDevicePunchLogs(self, date_from, date_to):
+        """PULLED lines (punches brought in from devices) for punches dated date_from..date_to."""
+        try:
+            from services.punch_log import read_pulled_lines
+            lines = read_pulled_lines(LOG_DIR, date_from, date_to)
+            return json.dumps({"success": True, "data": {"lines": lines, "count": len(lines)}})
+        except Exception as e:
+            logger.error(f"Error reading device punch logs: {e}")
+            return json.dumps({"success": False, "error": str(e)})
+
     @pyqtSlot(str, result=str)
     def getSystemLogContent(self, filename):
         """Get content of a specific log file (last 500 lines)"""

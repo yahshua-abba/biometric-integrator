@@ -184,6 +184,41 @@ class TestPunchTypeMapping:
         )
 
 
+class TestPunchStateRecorded:
+    def _pull(self, mocker, punch):
+        svc = make_service()
+        log = make_log(1, datetime(2026, 3, 6, 12, 48, 0), punch=punch)
+        mock_conn = MagicMock()
+        mock_conn.get_attendance.return_value = [log]
+        mock_conn.get_users.return_value = [make_user(1, 'Alice')]
+        mocker.patch.object(svc, 'connect', return_value=mock_conn)
+        mocker.patch.object(svc, 'disconnect')
+        svc._pull_from_device(1, '2026-03-06', '2026-03-06')
+        return svc.database.add_timesheet_entry.call_args.kwargs
+
+    @pytest.mark.parametrize("punch", [0, 1, 2, 3, 4, 5])
+    def test_raw_punch_state_is_saved(self, mocker, punch):
+        assert self._pull(mocker, punch)['punch_state'] == punch
+
+    def test_break_in_is_in_and_keeps_state_3(self, mocker):
+        kwargs = self._pull(mocker, 3)
+        assert kwargs['log_type'] == 'in'
+        assert kwargs['punch_state'] == 3
+
+    def test_unknown_state_saved_as_out_with_warning(self, mocker, caplog):
+        with caplog.at_level('WARNING', logger='services.pull_service'):
+            kwargs = self._pull(mocker, 255)
+        assert kwargs['log_type'] == 'out'
+        assert kwargs['punch_state'] == 255
+        assert 'unknown punch state' in caplog.text
+        assert '255' in caplog.text
+
+    def test_known_states_log_no_warning(self, mocker, caplog):
+        with caplog.at_level('WARNING', logger='services.pull_service'):
+            self._pull(mocker, 2)
+        assert 'unknown punch state' not in caplog.text
+
+
 # ---------------------------------------------------------------------------
 # Employee auto-creation
 # ---------------------------------------------------------------------------
@@ -227,3 +262,20 @@ class TestEmployeeHandling:
 
         assert stats['duplicates'] == 1
         assert stats['new_records'] == 0
+
+
+class TestPulledLogLine:
+    def test_pulled_line_shows_employee_time_and_type(self, mocker, caplog):
+        svc = make_service()
+        svc.database.get_employee_by_code.return_value = {
+            'id': 1, 'name': 'Juan Dela Cruz', 'employee_code': '25060380'}
+        log = make_log('25060380', datetime(2026, 3, 6, 12, 48, 0), punch=3)
+        mock_conn = MagicMock()
+        mock_conn.get_attendance.return_value = [log]
+        mock_conn.get_users.return_value = []
+        mocker.patch.object(svc, 'connect', return_value=mock_conn)
+        mocker.patch.object(svc, 'disconnect')
+        with caplog.at_level('INFO', logger='punches'):
+            svc._pull_from_device(1, '2026-03-06', '2026-03-06')
+        assert ('PULLED             | 25060380 | Juan Dela Cruz | 2026-03-06 12:48:00 | IN  | Break In (3)'
+                in caplog.text)
